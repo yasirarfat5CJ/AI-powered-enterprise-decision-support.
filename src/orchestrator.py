@@ -37,6 +37,19 @@ if AGENT_LLM_SETTING == "OPENAI":
     from langchain_openai import ChatOpenAI
     llm = ChatOpenAI(model="gpt-4o", temperature=0)
 
+elif AGENT_LLM_SETTING == "COARENA":
+    from langchain_openai import ChatOpenAI
+
+    coarena_api_key = os.getenv("COARENA_API_KEY", "").strip()
+    if not coarena_api_key:
+        raise ValueError("Set COARENA_API_KEY in .env to use CoArena Ergo.")
+
+    llm = ChatOpenAI(
+        model="ergo-1-0",
+        base_url="https://coarena.ai/api/v1",
+        api_key=coarena_api_key,
+    )
+
 elif AGENT_LLM_SETTING == "DEEPSEEK":
     print("🐳 Brain Mode: Utilizing Flagship DeepSeek Cloud Reasoner (deepseek-v4-pro)...")
     from langchain_openai import ChatOpenAI
