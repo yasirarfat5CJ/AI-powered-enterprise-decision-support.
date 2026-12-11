@@ -1,0 +1,17 @@
+shipment_id,product,vehicle_id,observed_at,location,latitude,longitude,temperature_c,min_c,max_c,delay_probability
+DEMO-101,Chilled berries,TRK-07,2026-09-14T15:00:00Z,Port of Long Beach,33.7542,-118.2032,2.3,0,4,0.22
+DEMO-101,Chilled berries,TRK-07,2026-09-14T15:45:00Z,Long Beach,33.7982,-118.1900,3.1,0,4,0.42
+DEMO-101,Chilled berries,TRK-07,2026-09-14T16:30:00Z,Compton,33.8964,-118.2201,4.6,0,4,0.68
+DEMO-101,Chilled berries,TRK-07,2026-09-14T17:15:00Z,Commerce,33.9970,-118.1553,6.2,0,4,0.82
+DEMO-102,Leafy greens,TRK-12,2026-09-14T15:30:00Z,Ontario,34.0633,-117.6509,2.0,1,4,0.20
+DEMO-102,Leafy greens,TRK-12,2026-09-14T16:15:00Z,Fontana,34.0922,-117.4350,2.8,1,4,0.47
+DEMO-102,Leafy greens,TRK-12,2026-09-14T17:00:00Z,San Bernardino,34.1083,-117.2898,3.6,1,4,0.76
+DEMO-103,Chilled yogurt,TRK-04,2026-09-14T15:00:00Z,Torrance,33.8358,-118.3406,2.8,1,4,0.23
+DEMO-103,Chilled yogurt,TRK-04,2026-09-14T15:50:00Z,Carson,33.8317,-118.2820,2.3,1,4,0.24
+DEMO-103,Chilled yogurt,TRK-04,2026-09-14T16:40:00Z,Long Beach,33.7701,-118.1937,3.1,1,4,0.52
+DEMO-104,Chilled berries,TRK-16,2026-09-14T15:10:00Z,Irvine,33.6846,-117.8265,2.6,0,4,0.17
+DEMO-104,Chilled berries,TRK-16,2026-09-14T16:00:00Z,Santa Ana,33.7455,-117.8677,3.3,0,4,0.19
+DEMO-104,Chilled berries,TRK-16,2026-09-14T16:50:00Z,Anaheim,33.8366,-117.9143,2.9,0,4,0.21
+DEMO-105,Leafy greens,TRK-22,2026-09-14T15:30:00Z,Pasadena,34.1478,-118.1445,2.4,1,4,0.18
+DEMO-105,Leafy greens,TRK-22,2026-09-14T16:15:00Z,Arcadia,34.1397,-118.0353,1.2,1,4,0.30
+DEMO-105,Leafy greens,TRK-22,2026-09-14T17:00:00Z,Covina,34.0900,-117.8903,0.4,1,4,0.39

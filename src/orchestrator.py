@@ -2,9 +2,9 @@ import os
 import sys
 from pathlib import Path
 from dotenv import load_dotenv
-from typing import Annotated, TypedDict
+from typing import Annotated, NotRequired, TypedDict
 
-from langchain_core.messages import BaseMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -20,11 +20,14 @@ if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
 from src.agent_tools import query_telemetry_db, fetch_corridor_conditions, search_compliance_sop
+from src.demo_shipments import demo_shipment_context
 
 load_dotenv(project_root / ".env")
 
 class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
+    demo_shipment_id: NotRequired[str]
+    demo_replay_at: NotRequired[str]
 
 # ==========================================
 # 2. FACTORY INITIALIZATION: AGENT REASONER LLM
@@ -79,6 +82,30 @@ llm_with_tools = llm.bind_tools(fde_tools)
 # 3. GRAPH ARCHITECTURE ASSEMBLY
 # ==========================================
 def reasoning_node(state: AgentState):
+    if shipment_id := state.get("demo_shipment_id"):
+        context = demo_shipment_context(shipment_id, state.get("demo_replay_at"))
+        if context is None:
+            message = f"No readings for demo shipment {shipment_id} are available at this point in the replay."
+            return {"messages": [AIMessage(content=message)]}
+
+        demo_instructions = SystemMessage(content=(
+            "Answer questions about the selected shipment using the synthetic historical records below. "
+            "Label the answer as demo data. If a replay time is given, state it and use only readings available by then. "
+            "Use the final reading for the latest values. The application calculates risk and supplies its reason. "
+            "When explaining a risk classification or recommended action, lead with the exact product name, "
+            "shipment ID, and vehicle ID. Explain what the risk means for that product on that vehicle by "
+            "comparing the latest cargo temperature with its allowed range. "
+            "Explain any temperature excursion as a cold-chain concern. Claims about spoilage or damage require evidence. "
+            "Distinguish cargo risk and SOP actions from weather risk and demo weather guidance. "
+            "Weather describes the last reported location at the supplied hourly UTC timestamp, not the remaining route. "
+            "If weather risk is Unknown, say that matching historical data is unavailable. "
+            "Cite only the SOP references supplied for the recommended actions. "
+            "Say when information such as live status, ETA, or another shipment's details is unavailable.\n\n"
+            f"Shipment data:\n{context}"
+        ))
+        response = llm.invoke([demo_instructions, *state["messages"]])
+        return {"messages": [response]}
+
     response = llm_with_tools.invoke(state["messages"])
     return {"messages": [response]}
 

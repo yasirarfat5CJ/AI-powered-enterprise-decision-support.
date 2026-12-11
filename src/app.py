@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import uuid
 import json
@@ -91,7 +92,26 @@ if "thread_id" not in st.session_state:
 if "ui_messages" not in st.session_state:
     st.session_state.ui_messages = []
 
-thread_config = {"configurable": {"thread_id": st.session_state.thread_id}}
+DISPATCH_MODE = "🧊 Dispatch Console"
+
+
+def ask_about_shipment(shipment_id: str, replay_at: str) -> None:
+    st.session_state.system_mode = DISPATCH_MODE
+    st.session_state.dispatch_shipment_id = shipment_id
+    st.session_state.dispatch_replay_at = replay_at
+    st.session_state.dispatch_question = f"What is the risk to the product in {shipment_id}, and what should I do next?"
+
+
+def select_shipment_from_question() -> None:
+    question = st.session_state.get("dispatch_question") or ""
+    if match := re.search(r"\bDEMO-\d+\b", question, re.IGNORECASE):
+        st.session_state.dispatch_shipment_id = match[0].upper()
+
+
+def clear_shipment_context() -> None:
+    st.session_state.pop("dispatch_shipment_id", None)
+    st.session_state.pop("dispatch_replay_at", None)
+    st.session_state.dispatch_question = ""
 
 # ==========================================
 # 5. SIDEBAR NAVIGATION & METADATA
@@ -100,7 +120,9 @@ with st.sidebar:
     st.image(str(script_dir / "image_L25X5q.png") if (script_dir / "image_L25X5q.png").exists() else "https://cdn-icons-png.flaticon.com/512/2830/2830305.png", width=65)
     st.title("FDE Command Center")
     
-    app_mode = st.radio("System Mode", ["🧊 Dispatch Console", "🛡️ Security & Audit Logs"])
+    app_mode = st.radio(
+        "System Mode", [DISPATCH_MODE, "🛡️ Security & Audit Logs", "🚚 Shipment Monitor"], key="system_mode"
+    )
     
     st.markdown("---")
     st.caption(f"Session Token: `{st.session_state.thread_id[:8]}...`")
@@ -110,20 +132,37 @@ with st.sidebar:
     if st.button("🗑️ Purge Dispatch Workspace Session", use_container_width=True):
         st.session_state.ui_messages = []
         st.session_state.thread_id = str(uuid.uuid4())
+        clear_shipment_context()
         st.rerun()
 
 # ==========================================
 # 6. VIEW ROUTING (DISPATCH VS AUDIT)
 # ==========================================
 
-if app_mode == "🧊 Dispatch Console":
+if app_mode == DISPATCH_MODE:
     # ------------------------------------------
     # TAB 1: CHAT UI & AGENT EXECUTION
     # ------------------------------------------
     st.title("Cold-Chain Incident Control Dashboard")
     st.caption("Production Data Engineering Pipeline • Real-Time Decision Optimization Platform")
 
+    shipment_id = st.session_state.get("dispatch_shipment_id")
+    replay_at = st.session_state.get("dispatch_replay_at")
+    fleet_thread_id = st.session_state.thread_id
+    chat_thread_id = fleet_thread_id
+    if shipment_id:
+        chat_thread_id = f"{fleet_thread_id}:demo:{shipment_id}"
+        context = f"Chat context · Demo shipment {shipment_id}"
+        if replay_at:
+            chat_thread_id = f"{chat_thread_id}:{replay_at}"
+            replay_label = pd.Timestamp(replay_at).strftime("%d %b %Y, %H:%M UTC")
+            context = f"{context} · Replay as of {replay_label}"
+        st.caption(context)
+        st.button("Return to fleet chat", on_click=clear_shipment_context)
+
     for entry in st.session_state.ui_messages:
+        if entry.get("thread_id", fleet_thread_id) != chat_thread_id:
+            continue
         with st.chat_message(entry["role"], avatar="👤" if entry["role"] == "user" else "🤖"):
             if "traces" in entry:
                 for trace in entry["traces"]:
@@ -136,9 +175,13 @@ if app_mode == "🧊 Dispatch Console":
                             st.code(trace["content"], language="text")
             st.markdown(entry["content"])
 
-    if user_input := st.chat_input("Query fleet telemetry, corridor updates, or compliance thresholds..."):
+    if user_input := st.chat_input(
+        f"Ask about {shipment_id}…" if shipment_id else "Query fleet telemetry, corridor updates, or compliance thresholds...",
+        key="dispatch_question",
+        on_submit=select_shipment_from_question,
+    ):
         
-        st.session_state.ui_messages.append({"role": "user", "content": user_input})
+        st.session_state.ui_messages.append({"role": "user", "content": user_input, "thread_id": chat_thread_id})
         with st.chat_message("user", avatar="👤"):
             st.markdown(user_input)
 
@@ -146,10 +189,16 @@ if app_mode == "🧊 Dispatch Console":
             final_response = ""
             current_traces = [] 
             
-            with st.status("🧠 Initializing Core Reasoner Node...", expanded=True) as status:
+            graph_input = {"messages": [HumanMessage(content=user_input)]}
+            if shipment_id:
+                graph_input["demo_shipment_id"] = shipment_id
+                if replay_at:
+                    graph_input["demo_replay_at"] = replay_at
+
+            with st.status("Reviewing demo shipment…" if shipment_id else "🧠 Initializing Core Reasoner Node...", expanded=True) as status:
                 events = fde_agent.stream(
-                    {"messages": [HumanMessage(content=user_input)]}, 
-                    config=thread_config,
+                    graph_input,
+                    config={"configurable": {"thread_id": chat_thread_id}},
                     stream_mode="updates"
                 )
                 
@@ -185,12 +234,13 @@ if app_mode == "🧊 Dispatch Console":
                                 final_response = latest_msg.content
                                 status.update(label="📝 Generating Operational Resolution Report...")
                                 
-                                write_audit_log(
-                                    session_id=st.session_state.thread_id,
-                                    node_name="reasoner_final",
-                                    tool_name="LLM Text Synthesis",
-                                    content=final_response
-                                )
+                                if not shipment_id:
+                                    write_audit_log(
+                                        session_id=st.session_state.thread_id,
+                                        node_name="reasoner_final",
+                                        tool_name="LLM Text Synthesis",
+                                        content=final_response
+                                    )
                                 
                         elif node_name == "tools":
                             status.update(label="🔧 Executing Enterprise Subsystem Tools...")
@@ -219,11 +269,18 @@ if app_mode == "🧊 Dispatch Console":
                 st.session_state.ui_messages.append({
                     "role": "assistant",
                     "content": final_response,
-                    "traces": current_traces
+                    "traces": current_traces,
+                    "thread_id": chat_thread_id,
                 })
             else:
                 error_fallback = "⚠️ Execution Timeout: System engine encountered an unresolved processing edge case."
                 st.error(error_fallback)
+
+
+elif app_mode == "🚚 Shipment Monitor":
+    from src.shipment_monitor import render_shipment_monitor
+
+    render_shipment_monitor(on_ask=ask_about_shipment)
 
 
 elif app_mode == "🛡️ Security & Audit Logs":
