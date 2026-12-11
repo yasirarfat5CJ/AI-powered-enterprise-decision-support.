@@ -2,3 +2,4 @@ venv
 .env
 __pycache__/
 .venv/
+data/cache/demo_incidents.sqlite3*

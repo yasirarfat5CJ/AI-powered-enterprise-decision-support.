@@ -6,6 +6,7 @@ import pydeck as pdk
 import streamlit as st
 
 from src.demo_shipments import load_demo_telemetry, recommended_actions
+from src.demo_replay import select_replay_time
 from src.historical_weather import WEATHER_SOURCE, add_historical_weather
 
 RISK_COLORS = {
@@ -35,19 +36,12 @@ def temperature_chart(history: pd.DataFrame) -> alt.LayerChart:
     )
 
 
-def render_shipment_monitor(on_ask: Callable[[str, str], None]) -> None:
+def render_shipment_monitor(on_ask: Callable[[str, str], None], on_incident: Callable[[str], None]) -> None:
     telemetry = add_historical_weather(load_demo_telemetry())
 
     st.title("Shipment Monitor")
     st.caption("Synthetic telemetry replay with historical weather at the reported GPS locations.")
-    reading_times = telemetry["observed_at"].drop_duplicates().tolist()
-    replay_at = st.select_slider(
-        "Replay as of (UTC)", options=reading_times,
-        value=st.session_state.get("last_shipment_replay", reading_times[-1]),
-        format_func=lambda timestamp: timestamp.strftime("%d %b, %H:%M"),
-        key="shipment_replay_time",
-    )
-    st.session_state.last_shipment_replay = replay_at
+    replay_at = select_replay_time(telemetry, key="shipment_replay_time")
     replay = telemetry[telemetry["observed_at"].le(replay_at)]
     latest = replay.drop_duplicates("shipment_id", keep="last").set_index("shipment_id", drop=False)
 
@@ -162,6 +156,8 @@ def render_shipment_monitor(on_ask: Callable[[str, str], None]) -> None:
                 weather_details.append(f"Gusts {shipment.wind_gust_kmh:g} km/h")
             st.caption(" · ".join(weather_details))
         st.button("Ask about this shipment", on_click=on_ask, args=(shipment.shipment_id, replay_at.isoformat()))
+        if shipment.risk == "High Risk":
+            st.button("View incident", on_click=on_incident, args=(shipment.shipment_id,))
         st.caption(f"Allowed range (shaded) · {shipment.min_c:g} to {shipment.max_c:g} °C")
         history = replay[replay["shipment_id"].eq(shipment.shipment_id)]
         st.altair_chart(temperature_chart(history), width="stretch")

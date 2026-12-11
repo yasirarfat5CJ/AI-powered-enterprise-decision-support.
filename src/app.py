@@ -93,6 +93,7 @@ if "ui_messages" not in st.session_state:
     st.session_state.ui_messages = []
 
 DISPATCH_MODE = "🧊 Dispatch Console"
+INCIDENT_MODE = "Incident Inbox"
 
 
 def ask_about_shipment(shipment_id: str, replay_at: str) -> None:
@@ -100,6 +101,11 @@ def ask_about_shipment(shipment_id: str, replay_at: str) -> None:
     st.session_state.dispatch_shipment_id = shipment_id
     st.session_state.dispatch_replay_at = replay_at
     st.session_state.dispatch_question = f"What is the risk to the product in {shipment_id}, and what should I do next?"
+
+
+def open_incident(shipment_id: str) -> None:
+    st.session_state.system_mode = INCIDENT_MODE
+    st.session_state.inbox_shipment = shipment_id
 
 
 def select_shipment_from_question() -> None:
@@ -121,7 +127,8 @@ with st.sidebar:
     st.title("FDE Command Center")
     
     app_mode = st.radio(
-        "System Mode", [DISPATCH_MODE, "🛡️ Security & Audit Logs", "🚚 Shipment Monitor"], key="system_mode"
+        "System Mode", [DISPATCH_MODE, "🛡️ Security & Audit Logs", "🚚 Shipment Monitor", INCIDENT_MODE],
+        key="system_mode",
     )
     
     st.markdown("---")
@@ -280,7 +287,13 @@ if app_mode == DISPATCH_MODE:
 elif app_mode == "🚚 Shipment Monitor":
     from src.shipment_monitor import render_shipment_monitor
 
-    render_shipment_monitor(on_ask=ask_about_shipment)
+    render_shipment_monitor(on_ask=ask_about_shipment, on_incident=open_incident)
+
+
+elif app_mode == INCIDENT_MODE:
+    from src.incident_inbox import render_incident_inbox
+
+    render_incident_inbox()
 
 
 elif app_mode == "🛡️ Security & Audit Logs":
