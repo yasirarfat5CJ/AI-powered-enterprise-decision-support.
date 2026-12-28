@@ -6,7 +6,6 @@ from typing import Annotated, NotRequired, TypedDict
 
 import httpx
 import openai
-from ollama import ResponseError as OllamaResponseError
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
@@ -45,6 +44,17 @@ PRIMARY_MODEL_NAME = {
 }.get(AGENT_LLM_SETTING, "Qwen3 (Ollama)")
 FALLBACK_MODEL_NAME = "Qwen3 (Ollama fallback)"
 fallback_llm = None
+ollama_errors = ()
+if AGENT_LLM_SETTING not in {"OPENAI", "DEEPSEEK"}:
+    try:
+        from langchain_ollama import ChatOllama
+        from ollama import ResponseError as OllamaResponseError
+    except ModuleNotFoundError as error:
+        if error.name not in {"ollama", "langchain_ollama"}:
+            raise
+        ChatOllama = None
+    else:
+        ollama_errors = (OllamaResponseError,)
 
 if AGENT_LLM_SETTING == "OPENAI":
     print("🤖 Brain Mode: Utilizing Cloud OpenAI Reasoner (gpt-4o)...")
@@ -53,8 +63,6 @@ if AGENT_LLM_SETTING == "OPENAI":
 
 elif AGENT_LLM_SETTING == "COARENA":
     from langchain_openai import ChatOpenAI
-    from langchain_ollama import ChatOllama
-
     coarena_api_key = os.getenv("COARENA_API_KEY", "").strip()
     llm = ChatOpenAI(
         model=COARENA_MODEL_ID,
@@ -63,14 +71,15 @@ elif AGENT_LLM_SETTING == "COARENA":
         timeout=60.0,
         max_retries=0,
     ) if coarena_api_key else None
-    fallback_llm = ChatOllama(
-        model="qwen3:latest",
-        temperature=0,
-        reasoning=False,
-        num_predict=2048,
-        # Local CPU inference can take several minutes to load a model and process a long prompt.
-        client_kwargs={"timeout": httpx.Timeout(300.0, connect=5.0)},
-    )
+    if ChatOllama is not None:
+        fallback_llm = ChatOllama(
+            model="qwen3:latest",
+            temperature=0,
+            reasoning=False,
+            num_predict=2048,
+            # Local CPU inference can take several minutes to load a model and process a long prompt.
+            client_kwargs={"timeout": httpx.Timeout(300.0, connect=5.0)},
+        )
 
 elif AGENT_LLM_SETTING == "DEEPSEEK":
     print("🐳 Brain Mode: Utilizing Flagship DeepSeek Cloud Reasoner (deepseek-v4-pro)...")
@@ -91,8 +100,7 @@ elif AGENT_LLM_SETTING == "DEEPSEEK":
 
 else:  # FALLBACK / DEFAULT RUNNER MODE
     print("🤗 Brain Mode: Local Ollama Activated. Binding Qwen 3...")
-    from langchain_ollama  import ChatOllama
-    llm = ChatOllama(model="qwen3:latest", temperature=0, num_predict=1024)
+    llm = ChatOllama(model="qwen3:latest", temperature=0, num_predict=1024) if ChatOllama else None
 
 fde_tools = [query_telemetry_db, fetch_corridor_conditions, search_compliance_sop]
 llm_with_tools = llm.bind_tools(fde_tools) if llm is not None else None
@@ -117,7 +125,7 @@ def invoke_reasoner(messages: list[BaseMessage], *, use_tools: bool) -> AIMessag
         try:
             response = primary.invoke(messages)
         except (openai.APIConnectionError, openai.APIStatusError) as error:
-            if fallback is None:
+            if AGENT_LLM_SETTING != "COARENA":
                 raise
             if isinstance(error, openai.APIStatusError):
                 status = error.status_code
@@ -132,14 +140,20 @@ def invoke_reasoner(messages: list[BaseMessage], *, use_tools: bool) -> AIMessag
             response.response_metadata["fde_model"] = display_name
             return response
 
+    if fallback is None:
+        message = "Install the Ollama dependencies to enable local Qwen3."
+        if AGENT_LLM_SETTING == "COARENA":
+            message = f"{PRIMARY_MODEL_NAME} is unavailable. {message}"
+        return AIMessage(content=message, response_metadata={"fde_model": "Unavailable", "fde_unavailable": True})
+
     try:
         response = fallback.invoke(messages)
-    except (ConnectionError, httpx.HTTPError, OllamaResponseError) as error:
+    except (ConnectionError, httpx.HTTPError, *ollama_errors) as error:
         if isinstance(error, httpx.TimeoutException):
             detail = "Local Qwen3 timed out while processing the question."
         elif isinstance(error, (ConnectionError, httpx.ConnectError)):
             detail = "The app could not connect to the local Ollama service."
-        elif isinstance(error, OllamaResponseError):
+        elif isinstance(error, ollama_errors):
             detail = f"The Ollama service returned HTTP {error.status_code}."
         else:
             detail = f"Local Qwen3 request failed ({type(error).__name__})."

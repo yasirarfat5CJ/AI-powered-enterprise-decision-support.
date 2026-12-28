@@ -1,4 +1,5 @@
 import os
+from functools import lru_cache
 import urllib
 import requests
 from pathlib import Path
@@ -6,9 +7,6 @@ from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 
 from langchain_core.tools import tool
-from langchain_openai import OpenAIEmbeddings
-from langchain_pinecone import PineconeVectorStore
-from langchain_ollama import OllamaEmbeddings
 # ==========================================
 # 1. ENVIRONMENT & DYNAMIC INDEX ATTACHMENT
 # ==========================================
@@ -18,19 +16,6 @@ project_root = script_dir.parent
 load_dotenv(dotenv_path=project_root / ".env")
 
 PINECONE_API_KEY = os.getenv("PINECONE_API_KEY")
-
-def get_cached_ollama_embeddings(model_name: str):
-    """
-    Loads and caches Ollama embeddings so the embedding model
-    is reused across Streamlit reruns.
-    """
-    @st.cache_resource(show_spinner=False)
-    def _load_model(name: str):
-        print(f"🧠 Loading Ollama embedding model: [{name}]")
-        return OllamaEmbeddings(model=name)
-
-    return _load_model(model_name)
-
 
 EMBEDDINGS_MODEL_SETTING = os.getenv(
     "Embeddings_model",
@@ -42,43 +27,28 @@ db_port = os.getenv("SQL_SERVER_PORT", "1433")
 db_user = os.getenv("SQL_AGENT_USER", "USR_FDE_RO")
 db_password = os.getenv("SQL_AGENT_PASSWORD")
 
-if not PINECONE_API_KEY:
-    raise ValueError("CRITICAL: Ensure PINECONE_API_KEY is present in your active .env profile.")
+@lru_cache(maxsize=1)
+def get_sop_retriever():
+    if not PINECONE_API_KEY:
+        raise ValueError("Set PINECONE_API_KEY to enable SOP search.")
 
-if EMBEDDINGS_MODEL_SETTING == "OPENAI":
-    print("🤖 Mode: Connecting to Cloud OpenAI Index (1536 Dim Space)...")
+    from langchain_pinecone import PineconeVectorStore
 
-    embeddings = OpenAIEmbeddings()
-    INDEX_NAME = "fde-sop-index-openai"
+    if EMBEDDINGS_MODEL_SETTING == "OPENAI":
+        from langchain_openai import OpenAIEmbeddings
 
-else:
-    local_model_target = os.getenv(
-        "Local_Embedding_Model",
-        "nomic-embed-text"
-    ).strip()
+        embeddings = OpenAIEmbeddings()
+        index_name = "fde-sop-index-openai"
+    else:
+        from langchain_ollama import OllamaEmbeddings
 
-    print(
-        f"🦙 Mode: Connecting to Local Ollama "
-        f"[{local_model_target}] Embedding Index..."
-    )
+        embeddings = OllamaEmbeddings(model=os.getenv("Local_Embedding_Model", "nomic-embed-text").strip())
+        index_name = "fde-sop-index-ollama"
 
-    from langchain_ollama import OllamaEmbeddings
-
-    embeddings = OllamaEmbeddings(
-        model=local_model_target
-    )
-
-    INDEX_NAME = "fde-sop-index-ollama"
+    store = PineconeVectorStore(index_name=index_name, embedding=embeddings)
+    return store.as_retriever(search_kwargs={"k": 2})
 
 
-vector_store = PineconeVectorStore(
-    index_name=INDEX_NAME,
-    embedding=embeddings
-)
-
-retriever = vector_store.as_retriever(
-    search_kwargs={"k": 2}
-)
 # ==========================================
 # 2. CORE FDE AGENT TOOLS
 # ==========================================
@@ -283,7 +253,7 @@ def search_compliance_sop(query: str) -> str:
     Searches enterprise Standard Operating Procedures
     indexed in the Pinecone Vector DB.
 
-    Uses Ollama embeddings for semantic retrieval.
+    Uses the configured embeddings for semantic retrieval.
 
     Retrieves information about:
     - Regulatory thresholds
@@ -294,7 +264,7 @@ def search_compliance_sop(query: str) -> str:
 
     try:
 
-        matched_docs = retriever.invoke(query)
+        matched_docs = get_sop_retriever().invoke(query)
 
         if not matched_docs:
             return (
@@ -320,6 +290,10 @@ def search_compliance_sop(query: str) -> str:
             "------------------------------"
         )
 
+    except ModuleNotFoundError as error:
+        if error.name in {"ollama", "langchain_ollama"}:
+            return "SOP search requires Ollama embeddings. Install the Ollama dependencies and configure a reachable Ollama service."
+        raise
     except Exception as e:
 
         return (
