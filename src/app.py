@@ -24,6 +24,7 @@ load_dotenv(project_root / ".env")
 
 # Import the compiled graph and tools list dynamically
 from src.orchestrator import FALLBACK_MODEL_NAME, PRIMARY_MODEL_NAME, fde_agent
+from src.demo_shipments import high_risk_products
 
 # ==========================================
 # 2. SQL CREDENTIALS MAPPING FROM .ENV
@@ -186,11 +187,21 @@ if app_mode == DISPATCH_MODE:
             if entry.get("model"):
                 st.caption(f"Reasoner · {entry['model']}")
 
-    if user_input := st.chat_input(
+    user_input = st.chat_input(
         f"Ask about {shipment_id}…" if shipment_id else "Query fleet telemetry, corridor updates, or compliance thresholds...",
         key="dispatch_question",
         on_submit=select_shipment_from_question,
+    )
+    if user_input and not shipment_id and re.fullmatch(
+        r"(?:what|which|list|show)\s*(?:me\s+)?(?:are\s+)?(?:the\s+)?(?:demo\s+)?products?\s+(?:are\s+)?(?:at\s+)?high\s+(?:cargo\s+)?risk[?!.\s]*",
+        user_input.strip(), re.IGNORECASE,
     ):
+        summary = high_risk_products(st.session_state.get("last_shipment_replay"))
+        for role, content in (("user", user_input), ("assistant", summary)):
+            st.session_state.ui_messages.append({"role": role, "content": content, "thread_id": chat_thread_id})
+            with st.chat_message(role):
+                st.markdown(content)
+    elif user_input:
         
         st.session_state.ui_messages.append({"role": "user", "content": user_input, "thread_id": chat_thread_id})
         with st.chat_message("user", avatar="👤"):

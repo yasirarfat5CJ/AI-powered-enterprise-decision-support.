@@ -30,6 +30,23 @@ def load_demo_telemetry() -> pd.DataFrame:
     return telemetry.sort_values("observed_at")
 
 
+def high_risk_products(replay_at: pd.Timestamp | None = None) -> str:
+    telemetry = load_demo_telemetry()
+    if replay_at is None:
+        replay_at = telemetry["observed_at"].max()
+    readings = telemetry[telemetry["observed_at"].le(replay_at)]
+    latest = readings.drop_duplicates("shipment_id", keep="last")
+    high = latest[latest["risk"].eq("High Risk")]
+    heading = f"**Demo cargo risk · {replay_at:%d %b %Y, %H:%M UTC}**"
+    if high.empty:
+        return f"{heading}\n\nNo shipments have high cargo risk at this replay time."
+    products = [
+        f"- **{row.product}** · {row.shipment_id} on {row.vehicle_id} in {row.location}. {row.risk_reason}"
+        for row in high.itertuples()
+    ]
+    return heading + "\n\n" + "\n".join(products)
+
+
 def recommended_actions(shipment: pd.Series) -> list[dict[str, str]]:
     actions = []
     if shipment.temperature_c > CRITICAL_TEMP_C:

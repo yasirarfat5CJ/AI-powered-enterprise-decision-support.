@@ -35,7 +35,8 @@ class AgentState(TypedDict):
 # 2. FACTORY INITIALIZATION: AGENT REASONER LLM
 # ==========================================
 
-AGENT_LLM_SETTING = os.getenv("Agent_llm", "OLLAMA").strip().upper()
+coarena_api_key = os.getenv("COARENA_API_KEY", "").strip()
+AGENT_LLM_SETTING = os.getenv("Agent_llm", "").strip().upper() or ("COARENA" if coarena_api_key else "OLLAMA")
 COARENA_MODEL_ID = "gpt-6-2-sol"
 PRIMARY_MODEL_NAME = {
     "OPENAI": "GPT-4o (OpenAI)",
@@ -63,7 +64,6 @@ if AGENT_LLM_SETTING == "OPENAI":
 
 elif AGENT_LLM_SETTING == "COARENA":
     from langchain_openai import ChatOpenAI
-    coarena_api_key = os.getenv("COARENA_API_KEY", "").strip()
     llm = ChatOpenAI(
         model=COARENA_MODEL_ID,
         base_url="https://coarena.ai/api/v1",
@@ -141,9 +141,10 @@ def invoke_reasoner(messages: list[BaseMessage], *, use_tools: bool) -> AIMessag
             return response
 
     if fallback is None:
-        message = "Install the Ollama dependencies to enable local Qwen3."
-        if AGENT_LLM_SETTING == "COARENA":
-            message = f"{PRIMARY_MODEL_NAME} is unavailable. {message}"
+        if AGENT_LLM_SETTING == "COARENA" and coarena_api_key:
+            message = f"{PRIMARY_MODEL_NAME} is unavailable. Local fallback requires Ollama."
+        else:
+            message = 'For cloud chat, set Agent_llm = "COARENA" and COARENA_API_KEY in Streamlit Secrets.'
         return AIMessage(content=message, response_metadata={"fde_model": "Unavailable", "fde_unavailable": True})
 
     try:
