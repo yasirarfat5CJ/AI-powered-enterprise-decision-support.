@@ -23,7 +23,7 @@ if str(project_root) not in sys.path:
 load_dotenv(project_root / ".env")
 
 # Import the compiled graph and tools list dynamically
-from src.orchestrator import fde_agent
+from src.orchestrator import FALLBACK_MODEL_NAME, PRIMARY_MODEL_NAME, fde_agent
 
 # ==========================================
 # 2. SQL CREDENTIALS MAPPING FROM .ENV
@@ -133,12 +133,14 @@ with st.sidebar:
     
     st.markdown("---")
     st.caption(f"Session Token: `{st.session_state.thread_id[:8]}...`")
-    st.markdown(f"**Reasoning Architecture:** `{os.getenv('Agent_llm', 'DEEPSEEK')}`")
+    reasoning_model = st.empty()
+    reasoning_model.markdown(f"**Reasoning Architecture:** `{st.session_state.get('active_reasoner', PRIMARY_MODEL_NAME)}`")
     
     st.markdown("---")
     if st.button("🗑️ Purge Dispatch Workspace Session", use_container_width=True):
         st.session_state.ui_messages = []
         st.session_state.thread_id = str(uuid.uuid4())
+        st.session_state.pop("active_reasoner", None)
         clear_shipment_context()
         st.rerun()
 
@@ -181,6 +183,8 @@ if app_mode == DISPATCH_MODE:
                         with st.expander(f"📤 View Raw Output ({trace['name']})", expanded=False):
                             st.code(trace["content"], language="text")
             st.markdown(entry["content"])
+            if entry.get("model"):
+                st.caption(f"Reasoner · {entry['model']}")
 
     if user_input := st.chat_input(
         f"Ask about {shipment_id}…" if shipment_id else "Query fleet telemetry, corridor updates, or compliance thresholds...",
@@ -195,6 +199,8 @@ if app_mode == DISPATCH_MODE:
         with st.chat_message("assistant", avatar="🤖"):
             final_response = ""
             current_traces = [] 
+            answer_model = None
+            model_unavailable = False
             
             graph_input = {"messages": [HumanMessage(content=user_input)]}
             if shipment_id:
@@ -214,6 +220,14 @@ if app_mode == DISPATCH_MODE:
                         
                         if node_name == "reasoner":
                             latest_msg = node_state["messages"][-1]
+                            model_name = latest_msg.response_metadata.get("fde_model")
+                            if model_name:
+                                if model_name == FALLBACK_MODEL_NAME and answer_model != FALLBACK_MODEL_NAME:
+                                    st.info(f"{PRIMARY_MODEL_NAME} is unavailable. Using local Qwen3 for this question.")
+                                answer_model = model_name
+                                st.session_state.active_reasoner = model_name
+                                reasoning_model.markdown(f"**Reasoning Architecture:** `{model_name}`")
+                            model_unavailable = latest_msg.response_metadata.get("fde_unavailable", False)
                             
                             # A. Intercept Tool Call Requests (Inputs)
                             if hasattr(latest_msg, "tool_calls") and latest_msg.tool_calls:
@@ -241,7 +255,7 @@ if app_mode == DISPATCH_MODE:
                                 final_response = latest_msg.content
                                 status.update(label="📝 Generating Operational Resolution Report...")
                                 
-                                if not shipment_id:
+                                if not shipment_id and not model_unavailable:
                                     write_audit_log(
                                         session_id=st.session_state.thread_id,
                                         node_name="reasoner_final",
@@ -269,15 +283,22 @@ if app_mode == DISPATCH_MODE:
                                         content=msg.content
                                     )
                 
-                status.update(label="Incident Matrix Evaluation Complete", state="complete", expanded=False)
+                status.update(
+                    label="Reasoner unavailable" if model_unavailable else "Incident Matrix Evaluation Complete",
+                    state="error" if model_unavailable else "complete",
+                    expanded=False,
+                )
                 
             if final_response:
                 st.markdown(final_response)
+                if answer_model:
+                    st.caption(f"Reasoner · {answer_model}")
                 st.session_state.ui_messages.append({
                     "role": "assistant",
                     "content": final_response,
                     "traces": current_traces,
                     "thread_id": chat_thread_id,
+                    "model": answer_model,
                 })
             else:
                 error_fallback = "⚠️ Execution Timeout: System engine encountered an unresolved processing edge case."

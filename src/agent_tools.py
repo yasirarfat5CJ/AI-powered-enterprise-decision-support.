@@ -94,11 +94,18 @@ def query_telemetry_db(sql_query: str) -> str:
     Latitude,
     Longitude,
     Current_Temperature_C,
-    Cargo_Condition_Code,
-    Risk_Classification,
+    Cargo_Condition_Code (FLOAT; continuous score from 0 to 1),
+    Risk_Classification (text; 'Low Risk', 'Moderate Risk', 'High Risk'),
     Delay_Probability,
     Port_Congestion_Level,
     Route_Risk_Index.
+
+    Cargo_Condition_Code has no text labels such as 'Safe' or 'Damaged'.
+    Use numeric comparisons only. The dataset has no documented threshold
+    for safe cargo condition. For low-risk records, filter using
+    Risk_Classification = 'Low Risk' and describe that as the recorded risk.
+    If a query fails because of a type mismatch, correct the SELECT using
+    this schema and retry once before reporting the result.
 
     Only SELECT queries against the semantic view are allowed.
     """
@@ -170,7 +177,15 @@ def query_telemetry_db(sql_query: str) -> str:
             return formatted_output
 
     except Exception as e:
-        return f"Database Error: {str(e)}"
+        error = str(e)
+        if "cargo_condition_code" in query.lower() and "float" in error.lower() and "varchar" in error.lower():
+            return (
+                f"Database Error: {error}\n"
+                "Schema correction: Cargo_Condition_Code is a numeric FLOAT score, not a text label. "
+                "Use Risk_Classification = 'Low Risk' for recorded low-risk entries, without inventing a safe-score cutoff. "
+                "Correct the SELECT and retry once if the requested criteria can be expressed using the documented fields."
+            )
+        return f"Database Error: {error}"
 
     finally:
         engine.dispose()

@@ -4,7 +4,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 from typing import Annotated, NotRequired, TypedDict
 
-from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
+import httpx
+import openai
+from ollama import ResponseError as OllamaResponseError
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -34,6 +37,14 @@ class AgentState(TypedDict):
 # ==========================================
 
 AGENT_LLM_SETTING = os.getenv("Agent_llm", "OLLAMA").strip().upper()
+COARENA_MODEL_ID = "gpt-6-2-sol"
+PRIMARY_MODEL_NAME = {
+    "OPENAI": "GPT-4o (OpenAI)",
+    "COARENA": "GPT-6.2 Sol (CoArena)",
+    "DEEPSEEK": "DeepSeek V4 Flash",
+}.get(AGENT_LLM_SETTING, "Qwen3 (Ollama)")
+FALLBACK_MODEL_NAME = "Qwen3 (Ollama fallback)"
+fallback_llm = None
 
 if AGENT_LLM_SETTING == "OPENAI":
     print("🤖 Brain Mode: Utilizing Cloud OpenAI Reasoner (gpt-4o)...")
@@ -42,15 +53,23 @@ if AGENT_LLM_SETTING == "OPENAI":
 
 elif AGENT_LLM_SETTING == "COARENA":
     from langchain_openai import ChatOpenAI
+    from langchain_ollama import ChatOllama
 
     coarena_api_key = os.getenv("COARENA_API_KEY", "").strip()
-    if not coarena_api_key:
-        raise ValueError("Set COARENA_API_KEY in .env to use CoArena Ergo.")
-
     llm = ChatOpenAI(
-        model="ergo-1-0",
+        model=COARENA_MODEL_ID,
         base_url="https://coarena.ai/api/v1",
         api_key=coarena_api_key,
+        timeout=60.0,
+        max_retries=0,
+    ) if coarena_api_key else None
+    fallback_llm = ChatOllama(
+        model="qwen3:latest",
+        temperature=0,
+        reasoning=False,
+        num_predict=2048,
+        # Local CPU inference can take several minutes to load a model and process a long prompt.
+        client_kwargs={"timeout": httpx.Timeout(300.0, connect=5.0)},
     )
 
 elif AGENT_LLM_SETTING == "DEEPSEEK":
@@ -76,7 +95,61 @@ else:  # FALLBACK / DEFAULT RUNNER MODE
     llm = ChatOllama(model="qwen3:latest", temperature=0, num_predict=1024)
 
 fde_tools = [query_telemetry_db, fetch_corridor_conditions, search_compliance_sop]
-llm_with_tools = llm.bind_tools(fde_tools)
+llm_with_tools = llm.bind_tools(fde_tools) if llm is not None else None
+fallback_with_tools = fallback_llm.bind_tools(fde_tools) if fallback_llm is not None else None
+
+
+def invoke_reasoner(messages: list[BaseMessage], *, use_tools: bool) -> AIMessage:
+    primary = llm_with_tools if use_tools else llm
+    fallback = fallback_with_tools if use_tools else fallback_llm
+    using_fallback = False
+
+    if fallback is not None:
+        # Keep one provider for the rest of a failed-over turn. Try CoArena again on the next question.
+        for message in reversed(messages):
+            if isinstance(message, HumanMessage):
+                break
+            if isinstance(message, AIMessage) and message.response_metadata.get("fde_model") == FALLBACK_MODEL_NAME:
+                using_fallback = True
+                break
+
+    if not using_fallback and primary is not None:
+        try:
+            response = primary.invoke(messages)
+        except (openai.APIConnectionError, openai.APIStatusError) as error:
+            if fallback is None:
+                raise
+            if isinstance(error, openai.APIStatusError):
+                status = error.status_code
+                if status not in (401, 402, 403, 404, 408, 429) and not 500 <= status <= 599:
+                    raise
+            print(f"CoArena unavailable ({type(error).__name__}); switching to local Qwen3.")
+        else:
+            actual_model = response.response_metadata.get("model_name")
+            display_name = PRIMARY_MODEL_NAME
+            if AGENT_LLM_SETTING == "COARENA" and actual_model and actual_model != COARENA_MODEL_ID:
+                display_name = f"{actual_model} (CoArena)"
+            response.response_metadata["fde_model"] = display_name
+            return response
+
+    try:
+        response = fallback.invoke(messages)
+    except (ConnectionError, httpx.HTTPError, OllamaResponseError) as error:
+        if isinstance(error, httpx.TimeoutException):
+            detail = "Local Qwen3 timed out while processing the question."
+        elif isinstance(error, (ConnectionError, httpx.ConnectError)):
+            detail = "The app could not connect to the local Ollama service."
+        elif isinstance(error, OllamaResponseError):
+            detail = f"The Ollama service returned HTTP {error.status_code}."
+        else:
+            detail = f"Local Qwen3 request failed ({type(error).__name__})."
+        print(detail)
+        return AIMessage(
+            content=f"{PRIMARY_MODEL_NAME} is unavailable. {detail} Please retry your question.",
+            response_metadata={"fde_model": "Unavailable", "fde_unavailable": True},
+        )
+    response.response_metadata["fde_model"] = FALLBACK_MODEL_NAME
+    return response
 
 # ==========================================
 # 3. GRAPH ARCHITECTURE ASSEMBLY
@@ -103,10 +176,10 @@ def reasoning_node(state: AgentState):
             "Say when information such as live status, ETA, or another shipment's details is unavailable.\n\n"
             f"Shipment data:\n{context}"
         ))
-        response = llm.invoke([demo_instructions, *state["messages"]])
+        response = invoke_reasoner([demo_instructions, *state["messages"]], use_tools=False)
         return {"messages": [response]}
 
-    response = llm_with_tools.invoke(state["messages"])
+    response = invoke_reasoner(state["messages"], use_tools=True)
     return {"messages": [response]}
 
 print("⚙️ Compiling LangGraph FDE Orchestrator...")
